@@ -1,0 +1,7 @@
+{
+  "label": "RIC Identity Authority",
+  "ric_sov_did": "KewdxLKBU9Fgu5aac8PH4R",
+  "issuer_did": "did:key:z6Mkm8GwKYg4W7zFzos9eK8RQNvgufA8ymvHfjdKW97irKZt",
+  "issuer_vm": "did:key:z6Mkm8GwKYg4W7zFzos9eK8RQNvgufA8ymvHfjdKW97irKZt#z6Mkm8GwKYg4W7zFzos9eK8RQNvgufA8ymvHfjdKW97irKZt",
+  "issuer_jwk": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"YyTIFO5hrC7dsBpLnPByNfwe0Vo5xnak5W6aV742w3M\",\"d\":\"EHodX8cKMlzYZHRaf_DzzVOg-z4X3t90llwa9sZwYNE\"}"
+}

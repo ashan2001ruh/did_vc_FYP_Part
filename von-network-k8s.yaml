@@ -1,0 +1,271 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: von-node1
+  namespace: ricidentity
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: von-node1
+  template:
+    metadata:
+      labels:
+        app: von-node1
+    spec:
+      containers:
+      - name: indy-node
+        image: ghcr.io/bcgov/von-network-base:latest
+        env:
+        - name: NODE_NUM
+          value: "1"
+        - name: NODE_COUNT
+          value: "4"
+        - name: LEDGER_SEED
+          value: "000000000000000000000000Steward1"
+        - name: IPS
+          value: "von-node1,von-node2,von-node3,von-node4"
+        - name: REGISTER_NEW_DIDS
+          value: "true"
+        ports:
+        - containerPort: 9701
+        - containerPort: 9702
+        volumeMounts:
+        - name: node-data
+          mountPath: /home/indy/.indy_client
+      volumes:
+      - name: node-data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: von-node1
+  namespace: ricidentity
+spec:
+  selector:
+    app: von-node1
+  ports:
+  - name: node
+    port: 9701
+    targetPort: 9701
+  - name: client
+    port: 9702
+    targetPort: 9702
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: von-node2
+  namespace: ricidentity
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: von-node2
+  template:
+    metadata:
+      labels:
+        app: von-node2
+    spec:
+      containers:
+      - name: indy-node
+        image: ghcr.io/bcgov/von-network-base:latest
+        env:
+        - name: NODE_NUM
+          value: "2"
+        - name: NODE_COUNT
+          value: "4"
+        - name: LEDGER_SEED
+          value: "000000000000000000000000Steward2"
+        - name: IPS
+          value: "von-node1,von-node2,von-node3,von-node4"
+        - name: REGISTER_NEW_DIDS
+          value: "true"
+        ports:
+        - containerPort: 9703
+        - containerPort: 9704
+        volumeMounts:
+        - name: node-data
+          mountPath: /home/indy/.indy_client
+      volumes:
+      - name: node-data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: von-node2
+  namespace: ricidentity
+spec:
+  selector:
+    app: von-node2
+  ports:
+  - name: node
+    port: 9703
+    targetPort: 9703
+  - name: client
+    port: 9704
+    targetPort: 9704
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: von-node3
+  namespace: ricidentity
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: von-node3
+  template:
+    metadata:
+      labels:
+        app: von-node3
+    spec:
+      containers:
+      - name: indy-node
+        image: ghcr.io/bcgov/von-network-base:latest
+        env:
+        - name: NODE_NUM
+          value: "3"
+        - name: NODE_COUNT
+          value: "4"
+        - name: LEDGER_SEED
+          value: "000000000000000000000000Steward3"
+        - name: IPS
+          value: "von-node1,von-node2,von-node3,von-node4"
+        - name: REGISTER_NEW_DIDS
+          value: "true"
+        ports:
+        - containerPort: 9705
+        - containerPort: 9706
+        volumeMounts:
+        - name: node-data
+          mountPath: /home/indy/.indy_client
+      volumes:
+      - name: node-data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: von-node3
+  namespace: ricidentity
+spec:
+  selector:
+    app: von-node3
+  ports:
+  - name: node
+    port: 9705
+    targetPort: 9705
+  - name: client
+    port: 9706
+    targetPort: 9706
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: von-node4
+  namespace: ricidentity
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: von-node4
+  template:
+    metadata:
+      labels:
+        app: von-node4
+    spec:
+      containers:
+      - name: indy-node
+        image: ghcr.io/bcgov/von-network-base:latest
+        env:
+        - name: NODE_NUM
+          value: "4"
+        - name: NODE_COUNT
+          value: "4"
+        - name: LEDGER_SEED
+          value: "000000000000000000000000Steward4"
+        - name: IPS
+          value: "von-node1,von-node2,von-node3,von-node4"
+        - name: REGISTER_NEW_DIDS
+          value: "true"
+        ports:
+        - containerPort: 9707
+        - containerPort: 9708
+        volumeMounts:
+        - name: node-data
+          mountPath: /home/indy/.indy_client
+      volumes:
+      - name: node-data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: von-node4
+  namespace: ricidentity
+spec:
+  selector:
+    app: von-node4
+  ports:
+  - name: node
+    port: 9707
+    targetPort: 9707
+  - name: client
+    port: 9708
+    targetPort: 9708
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: von-webserver
+  namespace: ricidentity
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: von-webserver
+  template:
+    metadata:
+      labels:
+        app: von-webserver
+    spec:
+      containers:
+      - name: webserver
+        image: ghcr.io/bcgov/von-network-base:latest
+        command: ["./scripts/start_webserver.sh"]
+        env:
+        - name: LEDGER_SEED
+          value: "000000000000000000000000Trustee1"
+        - name: IPS
+          value: "von-node1,von-node2,von-node3,von-node4"
+        - name: REGISTER_NEW_DIDS
+          value: "true"
+        - name: LEDGER_INSTANCE_NAME
+          value: "RIC Indy Ledger"
+        ports:
+        - containerPort: 9000
+        volumeMounts:
+        - name: webserver-data
+          mountPath: /home/indy/.indy_client
+      volumes:
+      - name: webserver-data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: von-webserver
+  namespace: ricidentity
+spec:
+  type: NodePort
+  selector:
+    app: von-webserver
+  ports:
+  - port: 9000
+    targetPort: 9000
+    nodePort: 32000

@@ -1,0 +1,78 @@
+apiVersion: v1
+data:
+  agent.py: "import grpc, requests, time, os, json, base64\nfrom datetime import datetime\nfrom
+    concurrent import futures\nimport envoy.service.auth.v3.external_auth_pb2 as auth_pb2\nimport
+    envoy.service.auth.v3.external_auth_pb2_grpc as auth_pb2_grpc\nimport envoy.service.auth.v3.attribute_context_pb2
+    as attribute_context_pb2\nfrom envoy.type.v3 import http_status_pb2 as status_pb2\nimport
+    urllib3\n\nurllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)\n\nKEYCLOAK_URL
+    = \"https://keycloak.keycloak.svc.cluster.local:8443/realms/ric-realm/protocol/openid-connect/token\"\n#
+    Note: Pointing to your deployed OPA gRPC port 9191\nOPA_GRPC_URL = \"opa-service.ricplt.svc.cluster.local:9191\"
+    \nXAPP_NAME = os.environ.get(\"XAPP_NAME\", \"unknown-xapp\")\nCERT, KEY = \"/etc/xapp-certs/tls.crt\",
+    \"/etc/xapp-certs/tls.key\"\n\nclass AuthzServicer(auth_pb2_grpc.AuthorizationServicer):\n
+    \   def __init__(self):\n        self.token = None\n        self.expiry = 0\n\n
+    \   def fetch_token(self):\n        timestamp = datetime.now().strftime(\"%Y-%m-%d
+    %H:%M:%S\")\n        print(f\"[AGENT] [{timestamp}] Fetching mTLS token for {XAPP_NAME}...\")\n
+    \       fetch_start_time = time.time()\n        try:\n            res = requests.post(KEYCLOAK_URL,
+    data={'grant_type': 'client_credentials', 'client_id': XAPP_NAME}, cert=(CERT,
+    KEY), verify=False)\n            fetch_end_time = time.time()\n            elapsed_ms
+    = int((fetch_end_time - fetch_start_time) * 1000)\n\n            if res.status_code
+    == 200:\n                self.token = res.json().get(\"access_token\")\n                self.expiry
+    = time.time() + 120\n                print(f\"[AGENT] [{timestamp}] Token successfully
+    fetched in {elapsed_ms}ms. Expiry set to 2 minutes.\", flush=True)\n                return
+    True\n        except Exception as e:\n            print(f\"[AGENT] Keycloak Error:
+    {e}\")\n        return False\n\n    def Check(self, request, context):\n        #
+    1. Enforce Token\n        if not self.token or time.time() > (self.expiry - 10):\n
+    \           if not self.fetch_token():\n                return auth_pb2.CheckResponse(status=status_pb2.Status(code=grpc.StatusCode.PERMISSION_DENIED.value[0]))\n\n
+    \       # 2. Forward to OPA via gRPC using a Synthetic HTTP Context\n        #
+    We translate the TCP connection into HTTP headers so your Rego policy works.\n
+    \       print(f\"[AGENT] Asking OPA PDP for permission for {XAPP_NAME}...\")\n
+    \       try:\n            with grpc.insecure_channel(OPA_GRPC_URL) as channel:\n
+    \               stub = auth_pb2_grpc.AuthorizationStub(channel)\n                \n
+    \               # Constructing the Payload to match your Rego 'input.attributes.request.http.headers'\n
+    \               opa_request = auth_pb2.CheckRequest(\n                    attributes=attribute_context_pb2.AttributeContext(\n
+    \                       request=attribute_context_pb2.AttributeContext.Request(\n
+    \                           http=attribute_context_pb2.AttributeContext.HttpRequest(\n
+    \                               headers={\n                                    \"x-app-id\":
+    XAPP_NAME,\n                                    # Connection-level auth defaults
+    to GET to pass your policy\n                                    # True per-command
+    auth requires Redis Proxy RBAC\n                                    \"x-sdl-action\":
+    \"SET\"\n                                     \n                                }\n
+    \                           )\n                        )\n                    )\n
+    \               )\n                # Forward the request to your OPA PDP\n                opa_response
+    = stub.Check(opa_request)\n                return opa_response\n        except
+    Exception as e:\n            print(f\"[AGENT] OPA Connection Error: {e}\")\n            return
+    auth_pb2.CheckResponse(status=status_pb2.Status(code=grpc.StatusCode.PERMISSION_DENIED.value[0]))\n\nif
+    __name__ == '__main__':\n    server = grpc.server(futures.ThreadPoolExecutor(max_workers=5))\n
+    \   auth_pb2_grpc.add_AuthorizationServicer_to_server(AuthzServicer(), server)\n
+    \   server.add_insecure_port('[::]:50051')\n    print(\"[AGENT] Started on port
+    50051\")\n    server.start()\n    server.wait_for_termination()\n"
+  envoy.yaml: "static_resources:\n  listeners:\n  - name: xapp_tcp_interceptor\n    address:\n
+    \     socket_address: { address: 127.0.0.1, port_value: 6379 }\n    filter_chains:\n
+    \   - filters:\n      - name: envoy.filters.network.ext_authz\n        typed_config:\n
+    \         \"@type\": type.googleapis.com/envoy.extensions.filters.network.ext_authz.v3.ExtAuthz\n
+    \         stat_prefix: ext_authz\n          grpc_service:\n            envoy_grpc:\n
+    \             cluster_name: auth_agent_cluster\n          transport_api_version:
+    V3\n      - name: envoy.filters.network.tcp_proxy\n        typed_config:\n          \"@type\":
+    type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy\n          stat_prefix:
+    egress_tcp\n          cluster: real_sdl_cluster\n          # Safely drops connection
+    during micro-pauses between loops\n          idle_timeout: 0.5s\n          # Hard
+    limit to ensure Keycloak token refresh cycles every ~2 mins\n          max_downstream_connection_duration:
+    115s\n          \n  clusters:\n  - name: auth_agent_cluster\n    connect_timeout:
+    0.25s\n    type: STRICT_DNS\n    http2_protocol_options: {}\n    load_assignment:\n
+    \     cluster_name: auth_agent_cluster\n      endpoints:\n      - lb_endpoints:\n
+    \       - endpoint: { address: { socket_address: { address: 127.0.0.1, port_value:
+    50051 } } }\n        \n  - name: real_sdl_cluster\n    connect_timeout: 0.5s\n
+    \   type: STRICT_DNS\n    load_assignment:\n      cluster_name: real_sdl_cluster\n
+    \     endpoints:\n      - lb_endpoints:\n        - endpoint: { address: { socket_address:
+    { address: service-ricplt-dbaas-tcp.ricplt.svc.cluster.local, port_value: 6379
+    } } }\n"
+kind: ConfigMap
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"apiVersion":"v1","data":{"agent.py":"import grpc, requests, time, os, json, base64\nfrom datetime import datetime\nfrom concurrent import futures\nimport envoy.service.auth.v3.external_auth_pb2 as auth_pb2\nimport envoy.service.auth.v3.external_auth_pb2_grpc as auth_pb2_grpc\nimport envoy.service.auth.v3.attribute_context_pb2 as attribute_context_pb2\nfrom envoy.type.v3 import http_status_pb2 as status_pb2\nimport urllib3\n\nurllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)\n\nKEYCLOAK_URL = \"https://keycloak.keycloak.svc.cluster.local:8443/realms/ric-realm/protocol/openid-connect/token\"\n# Note: Pointing to your deployed OPA gRPC port 9191\nOPA_GRPC_URL = \"opa-service.ricplt.svc.cluster.local:9191\" \nXAPP_NAME = os.environ.get(\"XAPP_NAME\", \"unknown-xapp\")\nCERT, KEY = \"/etc/xapp-certs/tls.crt\", \"/etc/xapp-certs/tls.key\"\n\nclass AuthzServicer(auth_pb2_grpc.AuthorizationServicer):\n    def __init__(self):\n        self.token = None\n        self.expiry = 0\n\n    def fetch_token(self):\n        timestamp = datetime.now().strftime(\"%Y-%m-%d %H:%M:%S\")\n        print(f\"[AGENT] [{timestamp}] Fetching mTLS token for {XAPP_NAME}...\")\n        fetch_start_time = time.time()\n        try:\n            res = requests.post(KEYCLOAK_URL, data={'grant_type': 'client_credentials', 'client_id': XAPP_NAME}, cert=(CERT, KEY), verify=False)\n            fetch_end_time = time.time()\n            elapsed_ms = int((fetch_end_time - fetch_start_time) * 1000)\n\n            if res.status_code == 200:\n                self.token = res.json().get(\"access_token\")\n                self.expiry = time.time() + 120\n                print(f\"[AGENT] [{timestamp}] Token successfully fetched in {elapsed_ms}ms. Expiry set to 2 minutes.\", flush=True)\n                return True\n        except Exception as e:\n            print(f\"[AGENT] Keycloak Error: {e}\")\n        return False\n\n    def Check(self, request, context):\n        # 1. Enforce Token\n        if not self.token or time.time() \u003e (self.expiry - 10):\n            if not self.fetch_token():\n                return auth_pb2.CheckResponse(status=status_pb2.Status(code=grpc.StatusCode.PERMISSION_DENIED.value[0]))\n\n        # 2. Forward to OPA via gRPC using a Synthetic HTTP Context\n        # We translate the TCP connection into HTTP headers so your Rego policy works.\n        print(f\"[AGENT] Asking OPA PDP for permission for {XAPP_NAME}...\")\n        try:\n            with grpc.insecure_channel(OPA_GRPC_URL) as channel:\n                stub = auth_pb2_grpc.AuthorizationStub(channel)\n                \n                # Constructing the Payload to match your Rego 'input.attributes.request.http.headers'\n                opa_request = auth_pb2.CheckRequest(\n                    attributes=attribute_context_pb2.AttributeContext(\n                        request=attribute_context_pb2.AttributeContext.Request(\n                            http=attribute_context_pb2.AttributeContext.HttpRequest(\n                                headers={\n                                    \"x-app-id\": XAPP_NAME,\n                                    # Connection-level auth defaults to GET to pass your policy\n                                    # True per-command auth requires Redis Proxy RBAC\n                                    \"x-sdl-action\": \"SET\"\n                                     \n                                }\n                            )\n                        )\n                    )\n                )\n                # Forward the request to your OPA PDP\n                opa_response = stub.Check(opa_request)\n                return opa_response\n        except Exception as e:\n            print(f\"[AGENT] OPA Connection Error: {e}\")\n            return auth_pb2.CheckResponse(status=status_pb2.Status(code=grpc.StatusCode.PERMISSION_DENIED.value[0]))\n\nif __name__ == '__main__':\n    server = grpc.server(futures.ThreadPoolExecutor(max_workers=5))\n    auth_pb2_grpc.add_AuthorizationServicer_to_server(AuthzServicer(), server)\n    server.add_insecure_port('[::]:50051')\n    print(\"[AGENT] Started on port 50051\")\n    server.start()\n    server.wait_for_termination()\n","envoy.yaml":"static_resources:\n  listeners:\n  - name: xapp_tcp_interceptor\n    address:\n      socket_address: { address: 127.0.0.1, port_value: 6379 }\n    filter_chains:\n    - filters:\n      - name: envoy.filters.network.ext_authz\n        typed_config:\n          \"@type\": type.googleapis.com/envoy.extensions.filters.network.ext_authz.v3.ExtAuthz\n          stat_prefix: ext_authz\n          grpc_service:\n            envoy_grpc:\n              cluster_name: auth_agent_cluster\n          transport_api_version: V3\n      - name: envoy.filters.network.tcp_proxy\n        typed_config:\n          \"@type\": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy\n          stat_prefix: egress_tcp\n          cluster: real_sdl_cluster\n          # Safely drops connection during micro-pauses between loops\n          idle_timeout: 0.5s\n          # Hard limit to ensure Keycloak token refresh cycles every ~2 mins\n          max_downstream_connection_duration: 115s\n          \n  clusters:\n  - name: auth_agent_cluster\n    connect_timeout: 0.25s\n    type: STRICT_DNS\n    http2_protocol_options: {}\n    load_assignment:\n      cluster_name: auth_agent_cluster\n      endpoints:\n      - lb_endpoints:\n        - endpoint: { address: { socket_address: { address: 127.0.0.1, port_value: 50051 } } }\n        \n  - name: real_sdl_cluster\n    connect_timeout: 0.5s\n    type: STRICT_DNS\n    load_assignment:\n      cluster_name: real_sdl_cluster\n      endpoints:\n      - lb_endpoints:\n        - endpoint: { address: { socket_address: { address: service-ricplt-dbaas-tcp.ricplt.svc.cluster.local, port_value: 6379 } } }\n"},"kind":"ConfigMap","metadata":{"annotations":{},"name":"zerotrust-sidecar-configs","namespace":"ricxapp"}}
+  creationTimestamp: "2026-04-22T05:26:48Z"
+  name: zerotrust-sidecar-configs
+  namespace: ricxapp
+  resourceVersion: "369101"
+  uid: 30645d3f-c7dd-4510-aa58-6b348f12ab63

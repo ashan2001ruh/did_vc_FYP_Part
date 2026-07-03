@@ -1,0 +1,93 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: touchless-xapp-security
+spec:
+  admission: true
+  background: true
+  validationFailureAction: Audit
+  rules:
+  - name: generate-tls-cert
+    match:
+      any:
+      - resources:
+          kinds:
+          - Deployment
+          namespaces:
+          - ricxapp
+    generate:
+      apiVersion: cert-manager.io/v1
+      kind: Certificate
+      name: "{{request.object.metadata.name}}-cert"
+      namespace: ricxapp
+      synchronize: true
+      data:
+        spec:
+          secretName: "{{request.object.metadata.name}}-certs"
+          commonName: "{{request.object.metadata.name}}"
+          issuerRef:
+            name: smo-root-ca
+            kind: ClusterIssuer
+
+  - name: inject-sidecars
+    match:
+      any:
+      - resources:
+          kinds:
+          - Pod
+          namespaces:
+          - ricxapp
+    mutate:
+      patchStrategicMerge:
+        spec:
+          containers:
+          - (name): "?*"
+            env:
+            - name: DBAAS_SERVICE_HOST
+              value: "127.0.0.1"
+            - name: DBAAS_SERVICE_PORT
+              value: "6379"
+
+          - name: envoy-proxy
+            image: envoyproxy/envoy:v1.28.0
+            volumeMounts:
+            - name: sidecar-configs
+              mountPath: /etc/envoy/envoy.yaml
+              subPath: envoy.yaml
+
+          - name: auth-agent
+            image: ashank2001/auth-agent:v2
+            imagePullPolicy: Always
+            env:
+            - name: XAPP_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['app']
+            - name: WALLET_PATH
+              value: /wallet
+            - name: RIC_DID
+              valueFrom:
+                configMapKeyRef:
+                  name: ric-vc-config
+                  key: RIC_DID
+            volumeMounts:
+            - name: sidecar-configs
+              mountPath: /app/agent.py
+              subPath: agent.py
+            - name: xapp-tls-volume
+              mountPath: /etc/xapp-certs
+              readOnly: true
+            - name: xapp-wallet
+              mountPath: /wallet
+              readOnly: true
+
+          volumes:
+          - name: sidecar-configs
+            configMap:
+              name: zerotrust-sidecar-configs
+          - name: xapp-tls-volume
+            secret:
+              secretName: "{{request.object.metadata.labels.app}}-certs"
+          - name: xapp-wallet
+            secret:
+              secretName: "xapp-wallet-{{request.object.metadata.labels.app}}"

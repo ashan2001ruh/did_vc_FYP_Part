@@ -1,0 +1,151 @@
+import sys, json, requests, subprocess
+from datetime import datetime, timedelta
+from kubernetes import client as k8s_client, config as k8s_config
+
+# ── Config ─────────────────────────────────────────────# ── Step B: Register xApp DID on Indy ledger ─────────────────────────────
+    print("[*] Registering DID on Indy ledger (NYM transaction)...")
+
+    # ACA-Py 0.10.4 requires role to be omitted for non-endorser DIDs
+    # Use the Von Network webserver directly for NYM registration
+    resp = requests.post(
+        "http://192.168.1.134:9000/register",
+        json={
+            "did":    xapp_did,
+            "verkey": xapp_verkey,
+            "role":   "NONE"
+        },
+        timeout=30
+    )
+    if resp.status_code != 200:
+        raise Exception(f"Ledger NYM registration failed: {resp.status_code} {resp.text}")
+
+    print(f"[+] DID registered on ledger: {resp.json()}")───────────────────────
+ACAPY_ADMIN  = "http://localhost:3001"   # port-forwarded
+CRED_DEF_ID  = "KewdxLKBU9Fgu5aac8PH4R:3:CL:8:sdl-access-v1"
+GENESIS_PATH = "/home/pasindu/did-vc-setup/ric-genesis.txn"
+
+def provision(xapp_name, allowed_namespaces, permissions):
+    print(f"\n[*] Provisioning DID/VC wallet for: {xapp_name}")
+
+    # ── Step A: Generate xApp DID via ACA-Py ─────────────────────────────────
+    print("[*] Generating Ed25519 DID keypair...")
+    resp = requests.post(
+        f"{ACAPY_ADMIN}/wallet/did/create",
+        json={"method": "sov", "options": {"key_type": "ed25519"}},
+        timeout=30
+    )
+    resp.raise_for_status()
+    did_data    = resp.json()["result"]
+    xapp_did    = did_data["did"]
+    xapp_verkey = did_data["verkey"]
+    print(f"[+] DID generated: {xapp_did}")
+
+    # ── Step B: Register xApp DID on Indy ledger ─────────────────────────────
+    print("[*] Registering DID on Indy ledger (NYM transaction)...")
+    resp = requests.post(
+        f"{ACAPY_ADMIN}/ledger/register-nym",
+        params={"did": xapp_did, "verkey": xapp_verkey, "role": ""},
+        timeout=30
+    )
+    resp.raise_for_status()
+    print(f"[+] DID registered on ledger")
+
+    # ── Step C: Issue Verifiable Credential ──────────────────────────────────
+    print("[*] Issuing SDL Access Verifiable Credential...")
+    issued_at   = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    valid_until = (datetime.utcnow() + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    resp = requests.post(
+        f"{ACAPY_ADMIN}/issue-credential-2.0/create-offer",
+        json={
+            "auto_issue": True,
+            "auto_remove": False,
+            "credential_preview": {
+                "@type": "https://didcomm.org/issue-credential/2.0/credential-preview",
+                "attributes": [
+                    {"name": "xapp_name",          "value": xapp_name},
+                    {"name": "xapp_version",       "value": "1.0.0"},
+                    {"name": "allowed_namespaces", "value": json.dumps(allowed_namespaces)},
+                    {"name": "permissions",        "value": json.dumps(permissions)},
+                    {"name": "ric_realm",          "value": "ric-realm"},
+                    {"name": "issued_at",          "value": issued_at},
+                    {"name": "valid_until",        "value": valid_until},
+                ]
+            },
+            "filter": {"indy": {"cred_def_id": CRED_DEF_ID}}
+        },
+        timeout=30
+    )
+    resp.raise_for_status()
+    vc_record = resp.json()
+    print(f"[+] VC issued successfully")
+
+    # ── Step D: Read genesis file ─────────────────────────────────────────────
+    with open(GENESIS_PATH, "r") as f:
+        genesis_content = f.read()
+
+    # ── Step E: Create K8s wallet Secret in ricxapp namespace ────────────────
+    print("[*] Creating K8s wallet Secret...")
+    k8s_config.load_kube_config(
+        config_file="/home/pasindu/.kube/config"
+    )
+    v1 = k8s_client.CoreV1Api()
+
+    secret_name = f"xapp-wallet-{xapp_name}"
+
+    # Delete existing if re-provisioning
+    try:
+        v1.delete_namespaced_secret(secret_name, "ricxapp")
+        print(f"[*] Deleted existing wallet for {xapp_name}")
+    except k8s_client.exceptions.ApiException as e:
+        if e.status != 404:
+            raise
+
+    secret = k8s_client.V1Secret(
+        metadata=k8s_client.V1ObjectMeta(
+            name=secret_name,
+            namespace="ricxapp",
+            labels={
+                "app":        xapp_name,
+                "managed-by": "did-vc-provisioner",
+                "xapp-did":   xapp_did
+            }
+        ),
+        string_data={
+            "did.json":    json.dumps({
+                "did":    xapp_did,
+                "verkey": xapp_verkey
+            }),
+            "vc.json":     json.dumps(vc_record),
+            "genesis.txn": genesis_content,
+        }
+    )
+
+    v1.create_namespaced_secret("ricxapp", secret)
+    print(f"[+] Wallet Secret '{secret_name}' created in ricxapp namespace")
+
+    # ── Summary ───────────────────────────────────────────────────────────────
+    print(f"""
+╔══════════════════════════════════════════════════════╗
+║  DID/VC Provisioning Complete                        ║
+╠══════════════════════════════════════════════════════╣
+║  xApp Name    : {xapp_name:<37}║
+║  xApp DID     : {xapp_did:<37}║
+║  Wallet Secret: {secret_name:<37}║
+║  Valid Until  : {valid_until:<37}║
+╚══════════════════════════════════════════════════════╝
+""")
+    return xapp_did
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 4:
+        print("Usage: python3 provision_xapp_wallet.py <xapp_name> <namespaces_csv> <permissions_csv>")
+        print("Example: python3 provision_xapp_wallet.py ricxapp-sdl-xapp e2-metrics,kpi-store read,write")
+        sys.exit(1)
+
+    xapp_name          = sys.argv[1]
+    allowed_namespaces = sys.argv[2].split(",")
+    permissions        = sys.argv[3].split(",")
+
+    provision(xapp_name, allowed_namespaces, permissions)

@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: acapy-ric-agent
+  namespace: ricplt
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: acapy-ric-agent
+  template:
+    metadata:
+      labels:
+        app: acapy-ric-agent
+    spec:
+      containers:
+      - name: acapy
+        image: ghcr.io/hyperledger/aries-cloudagent-python:py3.9-0.10.4
+        command:
+        - aca-py
+        - start
+        - --inbound-transport
+        - http
+        - "0.0.0.0"
+        - "3000"
+        - --outbound-transport
+        - http
+        - --endpoint
+        - "http://acapy-ric-agent.ricplt:3000"
+        - --admin
+        - "0.0.0.0"
+        - "3001"
+        - --admin-insecure-mode
+        - --genesis-file
+        - /genesis/genesis.txn
+        - --seed
+        - "RIC00000000000000000Endorser001!"
+        - --wallet-type
+        - askar
+        - --wallet-name
+        - ric-wallet
+        - --wallet-key
+        - ric-wallet-key-secure-2024
+        - --wallet-storage-type
+        - postgres_storage
+        - --wallet-storage-config
+        - '{"url":"acapy-postgres:5432","db_name":"acapy"}'
+        - --wallet-storage-creds
+        - '{"account":"acapy","password":"acapy-ric-password-2024"}'
+        - --auto-provision
+        - --log-level
+        - info
+        - --label
+        - "RIC-Identity-Agent"
+        ports:
+        - containerPort: 3000
+          name: agent
+        - containerPort: 3001
+          name: admin
+        volumeMounts:
+        - name: genesis
+          mountPath: /genesis
+        readinessProbe:
+          httpGet:
+            path: /status/ready
+            port: 3001
+          initialDelaySeconds: 20
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /status/live
+            port: 3001
+          initialDelaySeconds: 30
+          periodSeconds: 30
+      volumes:
+      - name: genesis
+        configMap:
+          name: indy-genesis
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: acapy-ric-agent
+  namespace: ricplt
+spec:
+  selector:
+    app: acapy-ric-agent
+  ports:
+  - name: agent
+    port: 3000
+    targetPort: 3000
+  - name: admin
+    port: 3001
+    targetPort: 3001

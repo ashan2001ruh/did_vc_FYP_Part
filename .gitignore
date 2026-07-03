@@ -1,0 +1,16 @@
+# External cloned repo
+von-network/
+
+# Cache/temp files
+Caches/
+tmp/
+__pycache__/
+*.pyc
+*.log
+
+# Secrets / local configs
+.env
+*.key
+*.pem
+*.p12
+*.jks
